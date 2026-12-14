@@ -282,6 +282,27 @@ function Host:request_check(intent)
   return true, self.last_emitted_revision
 end
 
+function Host:editor_focus()
+  local winid = vim.api.nvim_get_current_win()
+  local prompt = vim.fn.getcmdtype()
+  if
+    not self.active
+    or self.attention_suspended
+    or not vim.api.nvim_win_is_valid(self.winid)
+    or vim.api.nvim_win_get_buf(self.winid) ~= self.bufnr
+    or ((winid ~= self.winid or vim.api.nvim_get_current_buf() ~= self.bufnr) and not self:owns_window(winid))
+    or (prompt ~= "" and prompt ~= ":")
+    or vim.fn.getcmdwintype() ~= ""
+  then
+    return false, "editor_unfocused"
+  end
+  if not require("refine.frontend").focused(self.frontend) then
+    return false, "focus_unverified"
+  end
+  self:_emit_current_observation()
+  return true
+end
+
 function Host:set_source_syntax(source_syntax)
   self.source:set_source_syntax(source_syntax)
   self.presentation:clear()
@@ -332,13 +353,22 @@ function Host:close()
 end
 
 function Host:suspend_view()
+  local changed = not self.attention_suspended
   self.attention_suspended = true
+  if self.active and changed then
+    self.emit({ type = "focusChanged", focused = false })
+  end
   self.presentation:suspend_view()
 end
 
 function Host:reconcile_view(winid)
+  local resuming = self.attention_suspended
   self.winid = winid or self.winid
   self.attention_suspended = false
+  if resuming and self.active then
+    self:_emit_current_observation()
+    self.emit({ type = "focusChanged", focused = true })
+  end
   local reconciled = self.presentation:reconcile_view()
   self:_schedule_refresh()
   return reconciled
@@ -385,7 +415,8 @@ function M.new(options)
 
   return setmetatable({
     active = false,
-    attention_suspended = false,
+    attention_suspended = options.suspended or false,
+    frontend = options.frontend,
     bufnr = options.bufnr,
     refresh_needs_snapshot = false,
     winid = options.winid or vim.api.nvim_get_current_win(),

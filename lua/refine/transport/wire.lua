@@ -1,4 +1,5 @@
 local errors = require("refine.transport.errors")
+local editor_focus = "com.runjuu.refine.editor-focus.v1"
 
 local M = {
   PROTOCOL_MAJOR = 1,
@@ -7,11 +8,13 @@ local M = {
   MAX_SOURCES = 2,
   MAX_SOURCE_BYTES = 1024 * 1024,
   MAX_CAPABILITIES = 64,
+  EDITOR_FOCUS_CAPABILITY = editor_focus,
   WAVY_UNDERLINE_HIGHLIGHT_CAPABILITY = "com.runjuu.refine.wavy-underline-highlight.v1",
   KNOWN_CAPABILITIES = {
     "com.runjuu.refine.suggestion-shortcuts.v1",
     "com.runjuu.refine.suggestion-shortcuts.v2",
     "com.runjuu.refine.wavy-underline-highlight.v1",
+    editor_focus,
   },
 }
 
@@ -316,10 +319,61 @@ local function apply_outcome(value)
   return value
 end
 
-function M.validate_command(value)
+local function focus_fields(value, enabled, phases)
+  local fields = phases[value.phase]
+  if not enabled or not fields then
+    fail("unexpected " .. value.type .. " phase")
+  end
+  for key in pairs(value) do
+    if key ~= "type" and key ~= "phase" and key ~= "visitId" and fields[key] == nil then
+      fail("unexpected " .. value.type .. " field")
+    end
+  end
+  if value.phase == "interrupted" and not value.requestId and not value.checkId then
+    fail("unidentified interruption")
+  end
+  identifier(value.visitId, value.type .. ".visitId")
+  local result = { type = value.type, phase = value.phase, visitId = value.visitId }
+  for field, required in pairs(fields) do
+    if required or value[field] ~= nil then
+      identifier(value[field], value.type .. "." .. field)
+      result[field] = value[field]
+    end
+  end
+  return result
+end
+
+local focus_commands = {
+  claim = { revision = true },
+  confirm = { revision = true, challengeId = true, reservedCommandId = false },
+  release = {},
+  withdraw = { reservedCommandId = true },
+}
+
+local focus_events = {
+  challenge = { revision = true, challengeId = true },
+  granted = { revision = true, grantId = true },
+  revoked = { grantId = false },
+  interrupted = { grantId = false, requestId = false, checkId = false },
+}
+
+function M.validate_command(value, capabilities, id)
   value = record(value, "client command")
+  local enabled = vim.tbl_contains(capabilities or {}, editor_focus)
+  if value.type == "requestCheck" or value.type == "performAction" then
+    if enabled then
+      identifier(value.grantId, value.type .. ".grantId")
+    elseif value.grantId ~= nil then
+      fail("unexpected grantId")
+    end
+  end
   if value.type == "openDocument" or value.type == "replaceDocument" then
     snapshot(value.snapshot, value.type .. ".snapshot")
+  elseif value.type == "editorFocus" then
+    focus_fields(value, enabled, focus_commands)
+    if id and value.reservedCommandId == id then
+      fail("editorFocus must use a distinct command ID")
+    end
   elseif value.type == "updateAttention" then
     identifier(value.revision, "updateAttention.revision")
     writing_attention(value.attention)
@@ -932,11 +986,13 @@ local function explanation_update(value)
   return { status = "stale" }
 end
 
-local function server_event(value, shortcuts_enabled, wavy_underline_enabled)
+local function server_event(value, shortcuts_enabled, wavy_underline_enabled, focus_enabled)
   value = record(value, "server event")
   if value.type == "documentAccepted" then
     identifier(value.revision, "documentAccepted.revision")
     return { type = "documentAccepted", revision = value.revision }
+  elseif value.type == "checkFocus" then
+    return focus_fields(value, focus_enabled, focus_events)
   elseif value.type == "resyncRequired" then
     if
       value.reason ~= "documentNotOpen"
@@ -949,8 +1005,12 @@ local function server_event(value, shortcuts_enabled, wavy_underline_enabled)
     return { type = "resyncRequired", reason = value.reason }
   elseif value.type == "presentationContentReplaced" then
     identifier(value.checkId, "presentationContentReplaced.checkId")
+    if focus_enabled and value.grantId ~= nil then
+      identifier(value.grantId, "presentationContentReplaced.grantId")
+    end
     return {
       type = "presentationContentReplaced",
+      grantId = focus_enabled and value.grantId or nil,
       checkId = value.checkId,
       content = presentation_content(value.content, shortcuts_enabled, wavy_underline_enabled),
     }
@@ -1010,7 +1070,8 @@ function M.decode_event(value, capabilities)
       value.event,
       vim.tbl_contains(capabilities or {}, "com.runjuu.refine.suggestion-shortcuts.v2") and 2
         or vim.tbl_contains(capabilities or {}, "com.runjuu.refine.suggestion-shortcuts.v1"),
-      vim.tbl_contains(capabilities or {}, M.WAVY_UNDERLINE_HIGHLIGHT_CAPABILITY)
+      vim.tbl_contains(capabilities or {}, M.WAVY_UNDERLINE_HIGHLIGHT_CAPABILITY),
+      vim.tbl_contains(capabilities or {}, editor_focus)
     ),
   }
   if value.causeCommandId ~= nil then

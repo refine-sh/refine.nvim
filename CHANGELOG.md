@@ -4,6 +4,15 @@ All notable changes to Refine for Neovim will be documented here.
 
 The project follows [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+- Negotiate `editor-focus.v1` to limit checks to the focused editor.
+  Show `Refine paused` if Neovim cannot verify the terminal pane.
+  See `:help refine-frontend` for supported tmux and kitty setups.
+- Restore the latest text and pending Apply receipts after a disconnect.
+  Interrupted manual checks no longer repeat when focus returns.
+- Warn when an older Refine app still permits background checks.
+
 ## [1.1.0] - 2026-11-22
 
 - Negotiate wavy-underline-highlight.v1 and draw Refine's Wavy Underline

@@ -128,6 +128,23 @@ local function fixture(options)
     compatibility_notifications
 end
 
+harness.test("explains why focus is paused and rejects manual checks without launching Refine", function()
+  local controller, runs, launches, _, _, _, notices = fixture()
+  local bufnr = eligible_buffer("Paused")
+  controller:reconcile(bufnr)
+  local run = runs[1]
+  run.input.on_state({ state = "connected", editor_focus = true })
+  run.host.on_presentation({
+    documentRevision = run.host.source:snapshot().revision,
+    state = { type = "inactive", reason = "focus_unverified" },
+  })
+  harness.equal("Refine paused", controller:statusline())
+  harness.equal("focus_unverified", controller:status().reason)
+  harness.matches("could not verify", notices[1].message)
+  harness.equal(false, controller:check())
+  harness.equal(0, launches())
+end)
+
 harness.test("owns one eligible buffer and publishes copied semantic status", function()
   local controller, runs, _, status_events = fixture()
   local first = eligible_buffer("One")
@@ -138,6 +155,7 @@ harness.test("owns one eligible buffer and publishes copied semantic status", fu
     "com.runjuu.refine.suggestion-shortcuts.v1",
     "com.runjuu.refine.suggestion-shortcuts.v2",
     "com.runjuu.refine.wavy-underline-highlight.v1",
+    "com.runjuu.refine.editor-focus.v1",
   }, runs[1].transport_options.capabilities)
   harness.equal("pending", controller:status(first).state)
   harness.equal(0, controller:status(first).suggestion_count)

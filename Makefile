@@ -34,6 +34,7 @@ test-nvim:
 	done
 
 test-conformance:
+	$(NVIM) --clean --headless -u NONE -l tests/conformance/focus.lua "$(REFINE_PROTOCOL_ROOT)/vectors/editor-focus/messages.json"
 	@set -e; for scenario in $(PROTOCOL_SCENARIOS); do \
 		python3 "$(REFINE_PROTOCOL_ROOT)/runner/conformance.py" socket \
 			--scenario "$$scenario" \

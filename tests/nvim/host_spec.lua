@@ -42,6 +42,40 @@ local function present_navigation_preview(host, presentation_revision)
   }, {})
 end
 
+harness.test("rejects another pane, another buffer and a suspended editor even if the frontend is focused", function()
+  vim.cmd.only()
+  vim.cmd.enew({ bang = true })
+  local bufnr = vim.api.nvim_get_current_buf()
+  local winid = vim.api.nvim_get_current_win()
+  local host = require("refine.nvim.host").new({
+    bufnr = bufnr,
+    winid = winid,
+    source_syntax = "plainText",
+    run_id = "focus",
+  })
+  local detach = host:observe(function() end, function() end)
+  local frontend = require("refine.frontend")
+  local saved = frontend.focused
+  frontend.focused = function()
+    return true
+  end
+  local ok, err = pcall(function()
+    harness.equal(true, host:editor_focus())
+    vim.cmd("belowright split")
+    harness.equal(false, host:editor_focus())
+    vim.api.nvim_set_current_win(winid)
+    host:suspend_view()
+    harness.equal(false, host:editor_focus())
+    host:reconcile_view(winid)
+    harness.equal(true, host:editor_focus())
+    vim.cmd.enew({ bang = true })
+    harness.equal(false, host:editor_focus())
+  end)
+  frontend.focused = saved
+  detach()
+  assert(ok, err)
+end)
+
 harness.test("reports initial active-window attention in UTF-16 source coordinates", function()
   vim.cmd.only()
   vim.cmd.enew({ bang = true })
@@ -226,7 +260,7 @@ harness.test("retains attention while suspended and refreshes from a new active 
   vim.api.nvim_win_set_cursor(first_win, { 1, 2 })
   vim.api.nvim_exec_autocmds("CursorMoved", { buffer = bufnr, modeline = false })
   vim.wait(20)
-  harness.equal(2, #observations)
+  harness.equal({ type = "focusChanged", focused = false }, observations[3])
 
   vim.cmd("belowright split")
   local second_win = vim.api.nvim_get_current_win()
@@ -235,10 +269,11 @@ harness.test("retains attention while suspended and refreshes from a new active 
   harness.equal(
     true,
     vim.wait(1000, function()
-      return #observations >= 3
+      return #observations >= 5
     end)
   )
-  harness.equal(4, observations[3].attention.caretOffset)
+  harness.equal(4, observations[4].attention.caretOffset)
+  harness.equal({ type = "focusChanged", focused = true }, observations[5])
   detach()
 end)
 

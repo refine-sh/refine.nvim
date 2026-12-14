@@ -87,6 +87,20 @@ Use `:RefineCheck` whenever you want an immediate manual check. An explicit
 check can launch Refine in the background without stealing focus. Passive
 buffer activity never launches the app.
 
+### When checks pause
+
+With an updated Refine app, checks run only while Refine can verify the
+focused editor and terminal pane. Leaving the editor clears suggestions and
+stops the check. Return to resume automatic checks. Run `:RefineCheck` again
+if a manual check was interrupted.
+
+If the statusline says `Refine paused`, use `:RefineStatus` to see why.
+The plugin can verify a single local terminal UI through a focused tmux
+client with focus reporting or an existing local kitty socket. See
+[`:help refine-frontend`](doc/refine.txt) for the requirements. Other setups
+stay paused. An older Refine app can still check in the background. Update
+Refine and all your editor plugins to limit checks across apps.
+
 ## Recommended mappings
 
 The plugin installs no permanent key mappings. These mappings cover the common
@@ -183,10 +197,11 @@ component moves through these states:
 | `Refine 3/7` | Checking, showing progress reported by Refine. |
 | `Refine 5` | Check complete, with the number of suggestions. |
 | `Refine !` | Refine is unavailable. |
+| `Refine paused` | The editor lost focus or the plugin cannot verify focus. |
 | `Refine ·` | Waiting for the next check. |
 
-The component is intentionally empty in any buffer Refine is not checking, so
-an unsupported filetype shows nothing at all. If it stays empty, or you want
+The component is empty in other buffers and unsupported filetypes.
+If it stays empty, or you want
 custom wording and icons instead of this text, see
 [Advanced configuration](docs/configuration.md#status-and-statusline-integration).
 

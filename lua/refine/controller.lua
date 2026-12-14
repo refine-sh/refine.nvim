@@ -129,10 +129,22 @@ function Controller:_on_presentation(run, snapshot)
   if run.terminal or state.type == "closed" then
     return
   end
+  if run.editor_focus and self.current_status.state == "inactive" and not snapshot.documentRevision then
+    return
+  end
   if type(snapshot.checkGeneration) == "number" then
     run.check_generation = snapshot.checkGeneration
   end
   local status = semantic_status(run.bufnr, snapshot)
+  if status.state == "inactive" then
+    run.manual_check_pending = nil
+    if status.reason == "focus_unverified" then
+      self.notify_once(
+        "Refine paused. Neovim could not verify the focused terminal pane. See :help refine-frontend.",
+        vim.log.levels.WARN
+      )
+    end
+  end
   status.frontend = run.frontend and run.frontend.id or "generic"
   self:_set_status(status)
   local quick = snapshot.interaction and snapshot.interaction.quickApply
@@ -155,6 +167,7 @@ function Controller:_on_presentation(run, snapshot)
   end
   local pending = run.manual_check_pending
   local owns_terminal = pending
+    and not snapshot.manualPending
     and snapshot.documentRevision == pending.revision
     and type(snapshot.checkGeneration) == "number"
     and snapshot.checkGeneration > pending.after_generation
@@ -173,6 +186,9 @@ function Controller:_on_presentation(run, snapshot)
         vim.log.levels.ERROR
       )
     end
+  end
+  if snapshot.manualPending == false then
+    run.manual_check_pending = nil
   end
 end
 
@@ -196,6 +212,13 @@ function Controller:_on_state(run, event)
       frontend = run.frontend and run.frontend.id or "generic",
     })
   elseif event.state == "connected" then
+    run.editor_focus = event.editor_focus
+    if event.editor_focus == false then
+      self.notify_once(
+        "Update Refine to limit checks to the focused editor. This version can check in the background.",
+        vim.log.levels.WARN
+      )
+    end
     self:_set_status({
       state = "pending",
       bufnr = run.bufnr,
@@ -294,6 +317,8 @@ function Controller:_start(bufnr, winid, source_syntax)
   run.host = self.host_factory({
     bufnr = bufnr,
     winid = winid,
+    frontend = run.frontend,
+    suspended = self.view_suspended,
     run_id = self.uuid(),
     source_syntax = source_syntax,
     on_presentation = function(snapshot)
@@ -302,8 +327,8 @@ function Controller:_start(bufnr, winid, source_syntax)
     on_native_change = function()
       run.manual_check_pending = nil
       vim.schedule(function()
-        if self.run == run then
-          self:reconcile(run.bufnr, run.winid)
+        if self.run == run and not (run.editor_focus and self.current_status.state == "inactive") then
+          self:reconcile()
         end
       end)
     end,
@@ -313,6 +338,7 @@ function Controller:_start(bufnr, winid, source_syntax)
       "com.runjuu.refine.suggestion-shortcuts.v1",
       "com.runjuu.refine.suggestion-shortcuts.v2",
       "com.runjuu.refine.wavy-underline-highlight.v1",
+      require("refine.transport.wire").EDITOR_FOCUS_CAPABILITY,
     },
     client = {
       id = "refine-neovim",
@@ -428,7 +454,9 @@ function Controller:statusline(bufnr)
     return ""
   end
   local status = self.current_status
-  if status.state == "connecting" then
+  if status.state == "inactive" then
+    return "Refine paused"
+  elseif status.state == "connecting" then
     return "Refine …"
   elseif status.state == "unavailable" then
     return "Refine !"
@@ -451,7 +479,13 @@ function Controller:check(intent)
   if not self:reconcile() or not self.run then
     return false, self:status().reason
   end
+  if self.run.editor_focus and self.current_status.state == "inactive" then
+    return false, self.current_status.reason
+  end
   local requested, revision = self.run.host:request_check(intent)
+  if self.run.editor_focus and self.current_status.state == "inactive" then
+    return false, self.current_status.reason
+  end
   if requested then
     self.run.manual_check_pending = {
       revision = revision,
@@ -499,6 +533,17 @@ function Controller:close()
     return true
   end
   return false
+end
+
+function Controller:editor_changed()
+  local run = self.run
+  if not run or run.editor_focus == false then
+    return
+  end
+  local winid = vim.api.nvim_get_current_win()
+  if not run.host:owns_window(winid) and (run.winid ~= winid or run.bufnr ~= vim.api.nvim_get_current_buf()) then
+    run.host:suspend_view()
+  end
 end
 
 function Controller:suspend_view()

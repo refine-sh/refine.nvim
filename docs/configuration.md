@@ -305,14 +305,15 @@ The default `frontend = "auto"` recognizes:
 - Neovide
 
 The corresponding explicit IDs are `"terminal"`, `"iterm2"`, `"ghostty"`,
-`"wezterm"`, `"kitty"`, `"alacritty"`, and `"neovide"`. An unknown
-automatically detected frontend uses generic behavior. An explicit override
-must use a recognized ID.
+`"wezterm"`, `"kitty"`, `"alacritty"`, and `"neovide"`. An explicit override
+must use a recognized ID. It cannot establish keyboard focus.
 
-The plugin is inactive in headless Neovim and activates when a UI attaches.
-SSH is supported when Neovim runs on macOS and can reach the same-machine
-Refine endpoint. If several distinct UIs are attached, the plugin omits
-frontend identity instead of guessing.
+Headless Neovim stays inactive. When Refine activates `editor-focus.v1`,
+checks need a single local terminal UI. The plugin verifies the foreground
+Neovim process in a focused tmux client or a local kitty pane. See
+`:help refine-frontend` for the required terminal settings. Other frontends,
+SSH and multiple UIs stay paused. Older versions of Refine keep generic
+integration behavior and can check in the background.
 
 ## Status and statusline integration
 
@@ -387,6 +388,8 @@ field explains why:
 | `unsupported_filetype` | The buffer's filetype is not in the configured map. |
 | `not_active_buffer` | Another buffer holds the live session. |
 | `no_ui` | No UI is attached. The plugin is inactive in headless Neovim. |
+| `editor_unfocused` | The editor lost focus. Return to the editor to resume. |
+| `focus_unverified` | Neovim cannot verify the active pane. See `:help refine-frontend`. |
 | `unsupported_platform` | The host is not macOS. |
 | `disconnected` | Not connected to the Refine app. |
 | `incompatible_protocol` | The plugin and app protocol versions do not match. |

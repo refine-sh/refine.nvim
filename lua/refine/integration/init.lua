@@ -12,6 +12,7 @@
 --   actions.explain(suggestion_id, on_update, on_end) -> cancel()
 
 local errors = require("refine.transport.errors")
+local Focus = require("refine.integration.focus")
 local validation = require("refine.integration.validation")
 local uuid = require("refine.transport.uuid")
 local wire = require("refine.transport.wire")
@@ -308,6 +309,10 @@ function Run:_disable_action(pending)
 end
 
 function Run:_send_action(pending)
+  if self.focus and (not self.focus.grant or not self.focus:verify()) then
+    self:_complete_pending(pending, { status = "stale" })
+    return
+  end
   if not self.session then
     self:_complete_pending(pending, { status = "unavailable", reason = "disconnected" })
     return
@@ -324,6 +329,7 @@ function Run:_send_action(pending)
   self:_send(
     {
       type = "performAction",
+      grantId = self.focus and self.focus.grant,
       actionId = pending.id,
       kind = pending.kind,
       suggestion = {
@@ -363,7 +369,19 @@ function Run:_complete_host_apply(action_id, transaction_id, request)
   end
 
   local pending = self.pending_actions[action_id]
-  if not pending or pending.kind ~= "apply" then
+  if pending and pending.transaction_id == transaction_id then
+    return
+  end
+  if pending and pending.kind == "apply" then
+    if pending.transaction_id and pending.transaction_id ~= transaction_id then
+      self:_fatal(engine_error("Refine changed transaction ID for an Apply action"))
+      return
+    end
+    pending.transaction_id = transaction_id
+    self.apply_lease_action_id = action_id
+  end
+  self.transaction_by_action[action_id] = transaction_id
+  if not pending or pending.kind ~= "apply" or (self.focus and (not self.focus.grant or not self.focus:verify())) then
     if not self.latest_snapshot then
       self:_fatal(engine_error("Refine requested Apply before a document was opened"))
       return
@@ -374,17 +392,12 @@ function Run:_complete_host_apply(action_id, transaction_id, request)
       snapshot = vim.deepcopy(self.latest_snapshot),
     }
     self.transaction_receipts[transaction_id] = outcome
-    self.transaction_by_action[action_id] = transaction_id
+    if self.apply_lease_action_id == action_id then
+      self.apply_lease_action_id = nil
+    end
     self:_send({ type = "completeApply", transactionId = transaction_id, outcome = outcome })
     return
   end
-  if pending.transaction_id and pending.transaction_id ~= transaction_id then
-    self:_fatal(engine_error("Refine changed transaction ID for an Apply action"))
-    return
-  end
-  pending.transaction_id = transaction_id
-  self.transaction_by_action[action_id] = transaction_id
-  self.apply_lease_action_id = action_id
 
   local callback_used = false
   local function applied(err, outcome)
@@ -424,7 +437,13 @@ function Run:_complete_host_apply(action_id, transaction_id, request)
       self.apply_lease_action_id = nil
       local latest_queued = self.queued_snapshot_during_apply
       self.queued_snapshot_during_apply = nil
-      if
+      if self.focus and not self.session then
+        self:_schedule_reconnect()
+      elseif self.focus and self.focus.paused then
+        self.focus:idle()
+      elseif self.focus and self.session and latest_queued then
+        self.focus:sync("replaceDocument")
+      elseif
         latest_queued
         and self.session
         and (not outcome_snapshot or latest_queued.revision ~= outcome_snapshot.revision)
@@ -601,6 +620,9 @@ function Run:_drain_presentation()
 end
 
 function Run:_publish(snapshot)
+  if self.focus then
+    snapshot.manualPending = self.pending_check ~= nil
+  end
   self.current_presentation = snapshot
   self.queued_presentation = { snapshot = snapshot, actions = self:_actions_for(snapshot) }
   self:_drain_presentation()
@@ -656,6 +678,9 @@ function Run:_accept_snapshot(snapshot)
   self.latest_attention = nil
   self.pending_attention = nil
   self.last_sent_attention = nil
+  if self.focus then
+    self.focus:retire_manual()
+  end
   self.pending_check = nil
   self.current_check_id = nil
   self.current_check_lineage_id = nil
@@ -665,10 +690,17 @@ function Run:_accept_snapshot(snapshot)
   self.check_lineages = {}
   self.resumable_check = nil
   self:_invalidate_actions({ status = "stale" }, self.apply_lease_action_id)
+  if self.apply_lease_action_id then
+    self.queued_snapshot_during_apply = self.latest_snapshot
+  end
+  if self.focus and self.focus.paused then
+    self:_publish_state({ type = "inactive", reason = self.focus.paused })
+    return
+  end
   self:_publish_state({ type = "pending" })
 
   if self.apply_lease_action_id then
-    self.queued_snapshot_during_apply = self.latest_snapshot
+    return
   elseif self.session and self.document_opened then
     self:_queue_replace(self.latest_snapshot)
   else
@@ -753,6 +785,9 @@ function Run:_validate_check_observation(observation)
 end
 
 function Run:_accept_check(observation)
+  if self.focus and (self.focus.paused or not self.focus:verify()) then
+    return
+  end
   self:_flush_attention()
   local ok, validation_error = pcall(self._validate_check_observation, self, observation)
   if not ok then
@@ -761,6 +796,10 @@ function Run:_accept_check(observation)
   end
   if not self.latest_snapshot or observation.revision ~= self.latest_snapshot.revision then
     return
+  end
+  local replace_reservation = self.focus and self.pending_check and self.pending_check.reserved
+  if self.focus then
+    self.focus:retire_manual()
   end
   local superseded = self.pending_check
   if superseded then
@@ -775,7 +814,9 @@ function Run:_accept_check(observation)
     revision = observation.revision,
     intent = observation.intent and vim.deepcopy(observation.intent) or nil,
   }
-  if self.session then
+  if replace_reservation then
+    self.focus:claim()
+  elseif self.session then
     self:_send_pending_check()
   end
 end
@@ -793,6 +834,16 @@ function Run:_accept_observation(observation)
     self:_accept_attention(observation)
   elseif observation.type == "checkRequested" then
     self:_accept_check(observation)
+  elseif observation.type == "focusChanged" then
+    if self.focus then
+      if observation.focused then
+        self.focus:resume()
+      else
+        self.focus:pause("editor_unfocused")
+      end
+    elseif not observation.focused and not self.session then
+      self.pending_check = nil
+    end
   else
     self:_fatal(host_error("WritingHost emitted an unknown observation"))
   end
@@ -838,10 +889,17 @@ function Run:_observe_host()
 end
 
 function Run:_schedule_reconnect()
+  if self.focus and self.focus.paused and not next(self.transaction_receipts) then
+    return
+  end
   if not self.running or self.connecting or self.reconnect_cancel then
     return
   end
-  self.reconnect_cancel = self.delay(self.reconnect_delay_ms, function()
+  local delay = self.retry_delay or self.reconnect_delay_ms
+  if self.focus then
+    self.retry_delay = math.min(8000, delay * 2)
+  end
+  self.reconnect_cancel = self.delay(delay, function()
     self.reconnect_cancel = nil
     self:_connect()
   end)
@@ -859,10 +917,20 @@ function Run:_clear_coordinator_state()
 end
 
 function Run:_connect()
-  if not self.running or self.connecting or self.session or not self.latest_snapshot then
+  if
+    not self.running
+    or self.connecting
+    or self.session
+    or not self.latest_snapshot
+    or (self.focus and (self.reconnect_cancel or self.apply_lease_action_id))
+  then
     return
   end
   self.connecting = true
+  if self.focus and not next(self.transaction_receipts) and (self.focus.paused or not self.focus:verify()) then
+    self.connecting = false
+    return
+  end
   self:_emit_state({ state = "connecting" })
   if not self.running then
     self.connecting = false
@@ -921,6 +989,14 @@ function Run:_connect()
     end
     self.server_epoch = session.server_epoch
     self.session = session
+    local negotiated = vim.tbl_contains(session.capabilities or {}, wire.EDITOR_FOCUS_CAPABILITY)
+    if self.focus and not negotiated then
+      self.focus:pause("focus_unverified")
+      self.focus:idle()
+      return
+    end
+    local paused = self.focus and self.focus.paused
+    self.focus = negotiated and Focus.new(self) or nil
     self.document_opened = false
     self.opening_document = false
     self.replace_in_flight = false
@@ -933,9 +1009,11 @@ function Run:_connect()
     then
       self.pending_attention = vim.deepcopy(self.latest_attention)
     end
-    self:_emit_state({ state = "connected" })
+    self:_emit_state({ state = "connected", editor_focus = negotiated })
     local observing, observe_error = pcall(session.events, session, function(envelope)
-      self:_accept_engine_event(envelope)
+      if self.session == session then
+        self:_accept_engine_event(envelope)
+      end
     end, function(stream_error)
       self:_disconnected(session, stream_error)
     end)
@@ -947,7 +1025,24 @@ function Run:_connect()
       return
     end
     local function open_snapshot()
-      self:_open_latest_snapshot()
+      if self.session ~= session then
+        return
+      end
+      if self.focus then
+        self.focus:sync(resumed_run and "replaceDocument" or "openDocument")
+      else
+        self:_open_latest_snapshot()
+      end
+    end
+    if self.focus then
+      if paused then
+        self.focus:pause(paused)
+      else
+        self.focus:verify()
+      end
+      if self.session ~= session then
+        return
+      end
     end
     if session.run_resumed then
       self:_restore_receipts(open_snapshot)
@@ -1070,6 +1165,10 @@ function Run:_queue_replace(snapshot)
   if not self.session or not self.document_opened then
     return
   end
+  if self.focus then
+    self.focus:sync("replaceDocument")
+    return
+  end
   if self.replace_in_flight then
     self.pending_replace = snapshot
     return
@@ -1097,6 +1196,7 @@ function Run:_send_pending_check()
   if
     not pending
     or pending.command_id
+    or (self.focus and not self.focus.grant)
     or not self.session
     or not self.document_opened
     or self.apply_lease_action_id
@@ -1109,14 +1209,18 @@ function Run:_send_pending_check()
   if not self:_flush_attention() then
     return
   end
-  local command_id = self.id_generator()
+  if self.focus and (not self.focus:verify() or self.pending_check ~= pending) then
+    return
+  end
+  local command_id = pending.reserved or self.id_generator()
+  pending.reserved = nil
   pending.command_id = command_id
-  local command = { type = "requestCheck", revision = pending.revision }
+  local command = { type = "requestCheck", revision = pending.revision, grantId = self.focus and self.focus.grant }
   if pending.intent then
     command.intent = vim.deepcopy(pending.intent)
   end
   self:_send(command, command_id, function(err)
-    if err and self.pending_check == pending then
+    if err and self.pending_check == pending and not self.focus then
       pending.command_id = nil
     end
   end)
@@ -1125,6 +1229,13 @@ end
 function Run:_accept_presentation(event, cause_command_id)
   local content = event.content
   if not self.latest_snapshot or content.documentRevision ~= self.latest_snapshot.revision then
+    return
+  end
+  if self.focus and (not self.focus.grant or event.grantId ~= self.focus.grant) then
+    if not event.grantId then
+      self.appearance = vim.deepcopy(content.appearance)
+      self.interaction = vim.deepcopy(content.interaction)
+    end
     return
   end
   if self.retired_check_ids[event.checkId] then
@@ -1199,7 +1310,7 @@ function Run:_accept_presentation(event, cause_command_id)
   end
 
   local pending = self.pending_check
-  local caused_by_pending = pending and pending.command_id == cause_command_id
+  local caused_by_pending = pending and pending.command_id and pending.command_id == cause_command_id
   local caused_action_id = cause_command_id and self.action_by_command_id[cause_command_id] or nil
   local caused_action = caused_action_id and self.pending_actions[caused_action_id] or nil
   local dismiss_rematerialization = caused_action
@@ -1306,6 +1417,9 @@ function Run:_accept_engine_event(envelope)
   if vim.tbl_contains(self.session.capabilities or {}, wire.WAVY_UNDERLINE_HIGHLIGHT_CAPABILITY) then
     presentation_capabilities[1] = wire.WAVY_UNDERLINE_HIGHLIGHT_CAPABILITY
   end
+  if self.focus then
+    table.insert(presentation_capabilities, wire.EDITOR_FOCUS_CAPABILITY)
+  end
   local valid, invalid = pcall(wire.decode_event, envelope, presentation_capabilities)
   if not valid then
     self:_fatal(engine_error("Refine published a malformed event", invalid))
@@ -1313,9 +1427,16 @@ function Run:_accept_engine_event(envelope)
   end
   local event = envelope.event
   if event.type == "documentAccepted" then
+    if self.focus then
+      self.focus:accepted(event, envelope.causeCommandId)
+    end
     return
+  elseif event.type == "checkFocus" then
+    self.focus:event(event)
   elseif event.type == "resyncRequired" then
-    if event.reason == "documentNotOpen" then
+    if self.focus and event.reason == "documentNotOpen" then
+      self.focus:accepted(event, envelope.causeCommandId)
+    elseif event.reason == "documentNotOpen" then
       self.document_opened = false
       self:_open_latest_snapshot()
     else
@@ -1371,6 +1492,14 @@ function Run:_accept_engine_event(envelope)
   elseif event.type == "fault" and event.code == "engineUnavailable" then
     self:_publish_unavailable("engineUnavailable")
   end
+  if self.focus and (event.type == "actionCompleted" or event.type == "actionRejected") then
+    local transaction = self.transaction_by_action[event.actionId]
+    if transaction then
+      self.transaction_receipts[transaction] = nil
+      self.transaction_by_action[event.actionId] = nil
+    end
+    self.focus:idle()
+  end
 end
 
 function Run:_invalidate_actions(outcome, ...)
@@ -1386,7 +1515,7 @@ function Run:_invalidate_actions(outcome, ...)
     pending[#pending + 1] = action
   end
   for _, action in ipairs(pending) do
-    if not kept[action.id] then
+    if not kept[action.id] and not (self.running and self.focus and action.transaction_id) then
       self:_complete_pending(action, outcome)
     end
   end
@@ -1416,7 +1545,15 @@ function Run:_disconnected(session, err)
   self.opening_document = false
   self.replace_in_flight = false
   self.pending_replace = nil
+  if self.focus then
+    self.focus:cancel_timeout()
+    self.focus:clear_grant()
+    if self.pending_check and self.pending_check.command_id then
+      self.focus:retire_manual()
+    end
+  end
   if self.pending_check then
+    self.pending_check.reserved = nil
     self.pending_check.command_id = nil
     self.pending_check.check_id = nil
   end
@@ -1434,8 +1571,10 @@ function Run:_disconnected(session, err)
   for _, action in ipairs(invalidated) do
     self:_complete_pending(action, { status = "unavailable", reason = "disconnected" })
   end
-  self:_emit_state({ state = "disconnected", error = err })
-  self:_publish_unavailable("disconnected")
+  if not self.focus or not self.focus.paused then
+    self:_emit_state({ state = "disconnected", error = err })
+    self:_publish_unavailable("disconnected")
+  end
   self:_schedule_reconnect()
 end
 
@@ -1452,6 +1591,12 @@ function Run:stop(failure)
     return
   end
   self.running = false
+  if self.focus then
+    self.focus:cancel_timeout()
+    if self.focus.visit and self.session then
+      self:_send({ type = "editorFocus", phase = "release", visitId = self.focus.visit })
+    end
+  end
   self:_invalidate_actions({ status = "stale" })
   self.transaction_receipts = {}
   self.transaction_by_action = {}

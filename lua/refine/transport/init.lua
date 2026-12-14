@@ -254,12 +254,12 @@ end
 
 function Session:send(command, command_id, callback)
   callback = callback or function() end
-  local ok, validation_error = pcall(wire.validate_command, command)
+  local id = command_id or self.id_generator()
+  local ok, validation_error = pcall(wire.validate_command, command, self.capabilities, id)
   if not ok then
     callback(validation_error)
     return
   end
-  local id = command_id or self.id_generator()
   local valid_id, id_error = pcall(wire.validate_identifier, id, "command id")
   if not valid_id then
     callback(id_error)

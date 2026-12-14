@@ -25,8 +25,17 @@ local function register_lifecycle(controller)
       controller:reconcile()
     end)
   end
+  local focus_epoch = 0
+  local function suspend()
+    focus_epoch = focus_epoch + 1
+    controller:suspend_view()
+  end
   local function resume()
+    local epoch = focus_epoch
     vim.schedule(function()
+      if epoch ~= focus_epoch then
+        return
+      end
       if controller.resume_view then
         controller:resume_view()
       else
@@ -34,26 +43,31 @@ local function register_lifecycle(controller)
       end
     end)
   end
-  vim.api.nvim_create_autocmd({ "VimEnter", "UIEnter", "BufEnter", "WinEnter", "TabEnter", "FileType" }, {
+  vim.api.nvim_create_autocmd({ "VimEnter", "BufEnter", "WinEnter", "TabEnter", "FileType" }, {
     group = group,
-    callback = reconcile,
+    callback = function()
+      if controller.editor_changed then
+        controller:editor_changed()
+      end
+      reconcile()
+    end,
   })
   vim.api.nvim_create_autocmd("UILeave", {
     group = group,
-    callback = reconcile,
+    callback = function()
+      suspend()
+      resume()
+    end,
   })
   vim.api.nvim_create_autocmd("OptionSet", {
     group = group,
     pattern = "binary,buftype,modifiable,readonly",
     callback = reconcile,
   })
-  vim.api.nvim_create_autocmd("FocusLost", {
-    group = group,
-    callback = function()
-      controller:suspend_view()
-    end,
-  })
-  vim.api.nvim_create_autocmd("FocusGained", { group = group, callback = resume })
+  vim.api.nvim_create_autocmd({ "FocusLost", "VimSuspend" }, { group = group, callback = suspend })
+  vim.api.nvim_create_autocmd({ "FocusGained", "VimResume", "UIEnter" }, { group = group, callback = resume })
+  vim.api.nvim_create_autocmd("CmdlineEnter", { group = group, pattern = { "/", "[?]", "@" }, callback = suspend })
+  vim.api.nvim_create_autocmd("CmdlineLeave", { group = group, pattern = { "/", "[?]", "@" }, callback = resume })
   vim.api.nvim_create_autocmd({ "VimResized", "WinScrolled", "WinClosed" }, {
     group = group,
     callback = function(event)

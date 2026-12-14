@@ -28,10 +28,10 @@ One live integration session follows the current eligible buffer. Passive
 buffer activity never launches Refine. An explicit |:RefineCheck| launches
 Refine in the background when necessary, without stealing focus.
 
-Switching between windows that show the same buffer retains its session and
-highlights. Card and Quick Apply activation are window-local and close on the
-switch. Entering a different or ineligible non-Refine buffer ends the active
-session; focusing the current Refine card is the sole exception.
+Switching between windows that show the same buffer keeps its run and
+starts a new focus visit. Card and Quick Apply activation close on the
+switch. Entering another buffer ends the active session unless you focus
+the current Refine card.
 
 ==============================================================================
 2. Requirements                                        *refine-requirements*
@@ -42,11 +42,11 @@ session; focusing the current Refine card is the sole exception.
 - Basic grammar checks are free. Every feature has a 7-day free trial, with no
   account needed. A one-time license is $38 for 1 Mac or $68 for 3 Macs.
 
-The plugin is inactive in a headless Neovim. It activates when a UI attaches.
-SSH is not rejected when Neovim itself runs on macOS and can reach the
-same-machine Refine endpoint. An unknown frontend remains usable through
-generic integration behavior. When several distinct UIs are attached, Refine
-omits frontend identity instead of guessing.
+Headless Neovim stays inactive. When the app activates editor-focus.v1,
+the plugin needs one local terminal UI with verifiable pane focus. See
+|refine-frontend|. Older apps keep generic integration behavior and can
+check in the background. Update Refine and all your editor plugins to
+limit checks across apps.
 
 ==============================================================================
 3. Setup                                                      *refine-setup*
@@ -87,7 +87,24 @@ filetypes ~
 frontend ~
     "auto" or one recognized frontend ID: "terminal", "iterm2", "ghostty",
     "wezterm", "kitty", "alacritty", or "neovide". Automatic detection is the
-    default. An unknown automatically detected frontend uses generic behavior.
+    default. An override names the frontend. It cannot prove focus.
+
+    With editor-focus.v1, Refine checks only the frontmost application.
+    Neovim verifies the current window, buffer and attached terminal UI,
+    including the process that receives keyboard input. It can verify
+    either of these setups.
+
+    - A single local tmux client with focus-events enabled and terminal
+      focus reporting. The terminal type must match the detected frontend
+      (xterm-kitty, xterm-ghostty, wezterm or alacritty). The Neovim pane
+      must be active, writable and outside copy mode.
+    - A local kitty pane where kitten can already query the window through
+      KITTY_LISTEN_ON on a Unix socket without a password. The plugin
+      requests only this window and never changes kitty permissions.
+
+    The plugin does not log terminal query results. SSH, multiple UIs,
+    unsupported frontends and missing or ambiguous focus information pause
+    checks. See |refine-status| for the reason.
 
                                                         *refine-debug_log*
 debug_log ~
@@ -358,10 +375,12 @@ card. Refine observes clicks passively and never installs or shadows a
 drag, right-click, wheel, or non-Refine mouse behavior. Disabling Neovim mouse
 input leaves commands and keyboard actions available without a warning.
 
-On |FocusLost|, Refine preserves the session, checking work, highlights, and
-status, while closing the card and suspending Quick Apply mappings even across
-background presentation replacements. On |FocusGained| it reconciles the
-current buffer and caret without forcing a check or launching Refine.
+With editor-focus.v1, |FocusLost| stops checks, clears suggestions and
+closes the card. On |FocusGained|, Refine verifies the current buffer and
+pane again. The plugin restores pending Apply receipts and the latest text
+before checks resume. A submitted manual check never repeats automatically.
+Run |:RefineCheck| again to request a new check. Older apps can keep checking
+while the view is suspended.
 
 ==============================================================================
 8. Lua interface                                    *refine-lua-interface*
@@ -398,6 +417,10 @@ require("refine").status([{bufnr}])
     automatic_checks_enabled, frontend, and warnings. Minor releases may
     add fields and new reason or warning codes. Callers must tolerate unknown
     fields and codes.
+
+    An inactive session reports editor_unfocused after focus loss or
+    focus_unverified when the plugin cannot verify the terminal pane.
+    Both show Refine paused in the statusline.
 
                                                      *refine.statusline()*
 require("refine").statusline([{bufnr}])
