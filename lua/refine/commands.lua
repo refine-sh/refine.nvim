@@ -26,11 +26,16 @@ local function register_lifecycle(controller)
     end)
   end
   local focus_epoch = 0
+  local backgrounded = false
+  local prompt_depth = 0
   local function suspend()
     focus_epoch = focus_epoch + 1
     controller:suspend_view()
   end
   local function resume()
+    if backgrounded or prompt_depth > 0 then
+      return reconcile()
+    end
     local epoch = focus_epoch
     vim.schedule(function()
       if epoch ~= focus_epoch then
@@ -64,10 +69,36 @@ local function register_lifecycle(controller)
     pattern = "binary,buftype,modifiable,readonly",
     callback = reconcile,
   })
-  vim.api.nvim_create_autocmd({ "FocusLost", "VimSuspend" }, { group = group, callback = suspend })
-  vim.api.nvim_create_autocmd({ "FocusGained", "VimResume", "UIEnter" }, { group = group, callback = resume })
-  vim.api.nvim_create_autocmd("CmdlineEnter", { group = group, pattern = { "/", "[?]", "@" }, callback = suspend })
-  vim.api.nvim_create_autocmd("CmdlineLeave", { group = group, pattern = { "/", "[?]", "@" }, callback = resume })
+  vim.api.nvim_create_autocmd({ "FocusLost", "VimSuspend", "FocusGained", "VimResume", "UIEnter" }, {
+    group = group,
+    callback = function(event)
+      backgrounded = event.event == "FocusLost" or event.event == "VimSuspend"
+      if backgrounded then
+        suspend()
+      else
+        resume()
+      end
+    end,
+  })
+  vim.api.nvim_create_autocmd({ "CmdlineEnter", "CmdlineLeave" }, {
+    group = group,
+    callback = function(event)
+      if event.match == ":" then
+        return
+      end
+      if event.event == "CmdlineEnter" then
+        prompt_depth = prompt_depth + 1
+        if prompt_depth == 1 then
+          suspend()
+        end
+      elseif prompt_depth > 0 then
+        prompt_depth = prompt_depth - 1
+        if prompt_depth == 0 then
+          resume()
+        end
+      end
+    end,
+  })
   vim.api.nvim_create_autocmd({ "VimResized", "WinScrolled", "WinClosed" }, {
     group = group,
     callback = function(event)

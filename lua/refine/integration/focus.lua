@@ -129,6 +129,8 @@ function Focus:resume()
   end
   local run = self.run
   self.paused = nil
+  run.last_sent_attention = nil
+  run.pending_attention = run.latest_attention
   run:_publish_state({ type = "pending" })
   if not run.session then
     run:_connect()

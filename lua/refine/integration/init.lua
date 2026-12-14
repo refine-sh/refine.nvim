@@ -441,7 +441,7 @@ function Run:_complete_host_apply(action_id, transaction_id, request)
         self:_schedule_reconnect()
       elseif self.focus and self.focus.paused then
         self.focus:idle()
-      elseif self.focus and self.session and latest_queued then
+      elseif self.focus and (latest_queued or not self.focus.visit) then
         self.focus:sync("replaceDocument")
       elseif
         latest_queued
@@ -1230,10 +1230,6 @@ function Run:_accept_presentation(event, cause_command_id)
     return
   end
   if self.focus and (not self.focus.grant or event.grantId ~= self.focus.grant) then
-    if not event.grantId then
-      self.appearance = vim.deepcopy(content.appearance)
-      self.interaction = vim.deepcopy(content.interaction)
-    end
     return
   end
   if self.retired_check_ids[event.checkId] then

@@ -362,11 +362,11 @@ function Host:suspend_view()
   self.presentation:suspend_view()
 end
 
-function Host:reconcile_view(winid)
-  local resuming = self.attention_suspended
+function Host:reconcile_view(winid, resuming)
+  local resume_focus = resuming or self.attention_suspended
   self.winid = winid or self.winid
   self.attention_suspended = false
-  if resuming and self.active then
+  if resume_focus and self.active then
     self:_emit_current_observation()
     self.emit({ type = "focusChanged", focused = true })
   end

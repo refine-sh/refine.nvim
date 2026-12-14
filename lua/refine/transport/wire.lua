@@ -324,9 +324,11 @@ local function focus_fields(value, enabled, phases)
   if not enabled or not fields then
     fail("unexpected " .. value.type .. " phase")
   end
-  for key in pairs(value) do
-    if key ~= "type" and key ~= "phase" and key ~= "visitId" and fields[key] == nil then
-      fail("unexpected " .. value.type .. " field")
+  for _, phase_fields in pairs(phases) do
+    for field in pairs(phase_fields) do
+      if fields[field] == nil and value[field] ~= nil then
+        fail("unexpected " .. value.type .. " field")
+      end
     end
   end
   if value.phase == "interrupted" and not value.requestId and not value.checkId then
@@ -357,15 +359,19 @@ local focus_events = {
   interrupted = { grantId = false, requestId = false, checkId = false },
 }
 
+local function validate_grant(value, enabled)
+  if enabled then
+    identifier(value.grantId, value.type .. ".grantId")
+  elseif value.grantId ~= nil then
+    fail("unexpected grantId")
+  end
+end
+
 function M.validate_command(value, capabilities, id)
   value = record(value, "client command")
   local enabled = vim.tbl_contains(capabilities or {}, editor_focus)
   if value.type == "requestCheck" or value.type == "performAction" then
-    if enabled then
-      identifier(value.grantId, value.type .. ".grantId")
-    elseif value.grantId ~= nil then
-      fail("unexpected grantId")
-    end
+    validate_grant(value, enabled)
   end
   if value.type == "openDocument" or value.type == "replaceDocument" then
     snapshot(value.snapshot, value.type .. ".snapshot")
@@ -1005,12 +1011,10 @@ local function server_event(value, shortcuts_enabled, wavy_underline_enabled, fo
     return { type = "resyncRequired", reason = value.reason }
   elseif value.type == "presentationContentReplaced" then
     identifier(value.checkId, "presentationContentReplaced.checkId")
-    if focus_enabled and value.grantId ~= nil then
-      identifier(value.grantId, "presentationContentReplaced.grantId")
-    end
+    validate_grant(value, focus_enabled)
     return {
       type = "presentationContentReplaced",
-      grantId = focus_enabled and value.grantId or nil,
+      grantId = value.grantId,
       checkId = value.checkId,
       content = presentation_content(value.content, shortcuts_enabled, wavy_underline_enabled),
     }

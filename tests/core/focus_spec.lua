@@ -235,6 +235,24 @@ describe("negotiated editor focus", function()
     assert_equal("after", f:last().grantId)
   end)
 
+  it("ignores extra focus fields but rejects fields from another phase", function()
+    local wire = require("refine.transport.wire")
+    local challenge = { type = "checkFocus", phase = "challenge", visitId = "v", revision = "one", challengeId = "c" }
+    local message = { type = "event", sequence = 1, epoch = "e", event = vim.deepcopy(challenge) }
+    message.event.extension = { vendor = "known" }
+    assert_equal(challenge, wire.decode_event(message, { capability }).event)
+    message.event.grantId = "g"
+    assert_raises(nil, function()
+      wire.decode_event(message, { capability })
+    end)
+    local claim = { type = "editorFocus", phase = "claim", visitId = "v", revision = "one", extension = true }
+    wire.validate_command(claim, { capability })
+    claim.reservedCommandId = "request"
+    assert_raises(nil, function()
+      wire.validate_command(claim, { capability })
+    end)
+  end)
+
   it("refuses focus frames and grants without negotiation", function()
     local wire = require("refine.transport.wire")
     assert_raises(nil, function()
@@ -256,6 +274,35 @@ describe("negotiated editor focus", function()
     end)
   end)
 
+  it("requires a presentation grant exactly when editor focus is active", function()
+    local wire = require("refine.transport.wire")
+    local message = {
+      type = "event",
+      sequence = 1,
+      epoch = "epoch",
+      event = {
+        type = "presentationContentReplaced",
+        checkId = "check",
+        content = {
+          documentRevision = "one",
+          status = "checking",
+          appearance = integration.DEFAULT_PRESENTATION_APPEARANCE,
+          interaction = integration.DEFAULT_PRESENTATION_INTERACTION,
+          suggestions = {},
+        },
+      },
+    }
+    assert_equal(message, wire.decode_event(message, {}))
+    assert_raises(nil, function()
+      wire.decode_event(message, { capability })
+    end)
+    message.event.grantId = "grant"
+    assert_equal(message, wire.decode_event(message, { capability }))
+    assert_raises(nil, function()
+      wire.decode_event(message, {})
+    end)
+  end)
+
   it("retires an expired reservation and ignores its delayed interruption after a second request", function()
     local f = fixture()
     f:accept()
@@ -271,6 +318,10 @@ describe("negotiated editor focus", function()
     f:display("fresh", "grant", new)
     f:signal("interrupted", { requestId = old })
     assert_equal("checking", f.view.state.type)
+    f:signal("interrupted", { requestId = new })
+    assert_equal("pending", f.view.state.type)
+    f:display("fresh", "grant")
+    assert_equal("pending", f.view.state.type)
     f:signal("revoked", { grantId = "grant" })
     f:signal("challenge", { challengeId = "renewal", revision = "one" })
     f:grant("next")
@@ -344,6 +395,30 @@ describe("negotiated editor focus", function()
     assert_equal("rejected", f:last().outcome.status)
     f:event({ type = "actionRejected", actionId = f.action, reason = "stale" })
     assert_equal(true, f.connection.closed)
+  end)
+
+  it("reclaims an unchanged buffer if focus returns before Apply finishes", function()
+    local f = fixture()
+    f:offer()
+    local previous = f.visit
+    f:dispatch()
+    f:focus(false)
+    f:focus(true)
+    assert_equal("release", f:last().phase)
+    f.finish_apply(nil, { status = "unsupported", reason = "readOnly", snapshot = snapshot("one") })
+    f:event({ type = "actionRejected", actionId = f.action, reason = "stale" })
+    f:manual()
+    assert_equal("replaceDocument", f:last().type)
+    assert_equal("completeApply", f.writes[#f.writes - 1].command.type)
+    f:accept()
+    assert_equal("updateAttention", f.writes[#f.writes - 1].command.type)
+    assert_equal("claim", f:last().phase)
+    assert_truthy(f:last().visitId ~= previous)
+    f:challenge()
+    f:grant("next")
+    assert_equal("requestCheck", f:last().type)
+    assert_equal("next", f:last().grantId)
+    assert_equal(1, f.applied)
   end)
 
   it("releases during Apply, recovers its receipt first and never reapplies a transaction", function()
@@ -519,7 +594,6 @@ describe("negotiated editor focus", function()
     assert_equal(nil, f:last().reservedCommandId)
     f:grant("next")
     f:display("old", "grant")
-    f:display("untagged")
     assert_equal("pending", f.view.state.type)
     f:display("new", "next")
     assert_equal("checking", f.view.state.type)

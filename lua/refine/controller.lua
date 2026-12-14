@@ -360,7 +360,7 @@ function Controller:_start(bufnr, winid, source_syntax)
   })
 end
 
-function Controller:reconcile(bufnr, winid)
+function Controller:reconcile(bufnr, winid, resuming)
   bufnr = bufnr or vim.api.nvim_get_current_buf()
   winid = winid or vim.api.nvim_get_current_win()
   local has_ui = self.has_ui()
@@ -406,7 +406,7 @@ function Controller:reconcile(bufnr, winid)
       self.run.winid = winid
     end
     if not self.view_suspended then
-      self.run.host:reconcile_view(winid)
+      self.run.host:reconcile_view(winid, resuming)
     end
     return true
   end
@@ -476,7 +476,8 @@ function Controller:check(intent, is_current)
   if self.run and self.run.terminal then
     self:_stop()
   end
-  if not self:reconcile() or not self.run then
+  local retry_focus = self.current_status and self.current_status.reason == "focus_unverified"
+  if not self:reconcile(nil, nil, retry_focus) or not self.run then
     return false, self:status().reason
   end
   if self.run.editor_focus and self.current_status.state == "inactive" then
@@ -555,7 +556,7 @@ end
 
 function Controller:resume_view(bufnr, winid)
   self.view_suspended = false
-  return self:reconcile(bufnr, winid)
+  return self:reconcile(bufnr, winid, true)
 end
 
 function Controller:refresh_view()
