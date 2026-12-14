@@ -60,7 +60,7 @@ local function fixture(focused)
           serverEpoch = "epoch",
           runResumed = #f.connections > 1 and not f.lost_run,
           limits = { maxFrameBytes = 8388608, maxSources = 2, maxSourceBytes = 1048576 },
-          capabilities = { capability },
+          capabilities = f.capabilities or { capability },
         })
       else
         self.writes[#self.writes + 1] = vim.deepcopy(value)
@@ -184,8 +184,8 @@ local function fixture(focused)
   })
   local runtime = integration.new({
     engine_port = transport,
-    delay = function(_, callback)
-      f.timers[callback] = true
+    delay = function(milliseconds, callback)
+      f.timers[callback] = milliseconds
       return function()
         f.timers[callback] = nil
       end
@@ -459,6 +459,37 @@ describe("negotiated editor focus", function()
     f:challenge()
     assert_equal("release", f:last().phase)
     assert_equal(true, f.connection.closed)
+  end)
+
+  it("backs off when a reconnect drops editor focus and recovers when the capability returns", function()
+    for _, lost_run in ipairs({ true, false }) do
+      local f = fixture()
+      f:offer()
+      f:dispatch()
+      f.finish_apply(nil, { status = "applied", snapshot = snapshot("two") })
+      f.connection.disconnect()
+      local delay = vim.tbl_values(f.timers)[1]
+      f.capabilities = {}
+      f.lost_run = not lost_run
+      f:tick()
+      assert_equal({}, f.errors)
+      assert_equal({}, f:sent())
+      assert_equal(true, f.connection.closed)
+      local retry = vim.tbl_values(f.timers)[1]
+      assert_truthy(retry and retry > delay)
+
+      f:edit("three")
+      f.capabilities = { capability }
+      f.lost_run = lost_run
+      f:tick()
+      assert_equal(lost_run and { "openDocument" } or { "completeApply", "replaceDocument" }, f:sent())
+      assert_equal("three", f:last().snapshot.revision)
+      f:accept()
+      f:challenge()
+      f:grant("restored")
+      f:manual()
+      assert_equal("restored", f:last().grantId)
+    end
   end)
 
   it("revalidates after reconnect and never replays a submitted check or an old grant", function()
