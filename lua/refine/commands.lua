@@ -128,7 +128,11 @@ function M.register(options)
   end
   local function visual_check()
     invoke("Refine Check", function()
-      return controller:check(selection.visual(0))
+      local intent = selection.visual(0)
+      return controller:check(intent, function()
+        local ok, current = pcall(selection.visual, 0)
+        return ok and vim.deep_equal(current, intent)
+      end)
     end)
   end
   local function show()

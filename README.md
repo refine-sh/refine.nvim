@@ -92,7 +92,9 @@ buffer activity never launches the app.
 With an updated Refine app, checks run only while Refine can verify the
 focused editor and terminal pane. Leaving the editor clears suggestions and
 stops the check. Return to resume automatic checks. Run `:RefineCheck` again
-if a manual check was interrupted.
+if a manual check was interrupted. While a Visual check is waiting to
+start, keep the same selection active. An explicit `:[range]RefineCheck`
+keeps its line range even if you move the cursor.
 
 If the statusline says `Refine paused`, use `:RefineStatus` to see why.
 The plugin can verify a single local terminal UI through a focused tmux

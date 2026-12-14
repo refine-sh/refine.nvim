@@ -472,7 +472,7 @@ function Controller:owner_bufnr()
   return self.run and self.run.bufnr or nil
 end
 
-function Controller:check(intent)
+function Controller:check(intent, is_current)
   if self.run and self.run.terminal then
     self:_stop()
   end
@@ -482,7 +482,7 @@ function Controller:check(intent)
   if self.run.editor_focus and self.current_status.state == "inactive" then
     return false, self.current_status.reason
   end
-  local requested, revision = self.run.host:request_check(intent)
+  local requested, revision = self.run.host:request_check(intent, is_current)
   if self.run.editor_focus and self.current_status.state == "inactive" then
     return false, self.current_status.reason
   end

@@ -269,7 +269,7 @@ function Host:observe(emit, on_end)
   end
 end
 
-function Host:request_check(intent)
+function Host:request_check(intent, is_current)
   if not self.active then
     return false
   end
@@ -278,6 +278,7 @@ function Host:request_check(intent)
     type = "checkRequested",
     revision = self.last_emitted_revision,
     intent = intent,
+    is_current = is_current,
   })
   return true, self.last_emitted_revision
 end

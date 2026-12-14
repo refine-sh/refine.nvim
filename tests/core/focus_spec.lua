@@ -37,8 +37,8 @@ local function fixture(focused)
       attention = { sourceId = "document", caretOffset = 1, visibleRanges = {} },
     })
   end
-  function f:manual()
-    self.emit({ type = "checkRequested", revision = self.revision, intent = selection })
+  function f:manual(is_current)
+    self.emit({ type = "checkRequested", revision = self.revision, intent = selection, is_current = is_current })
   end
   function f:focus(value)
     self.focused = value
@@ -279,29 +279,60 @@ describe("negotiated editor focus", function()
     assert_equal("pending", f.view.state.type)
   end)
 
-  it(
-    "withdraws superseded reservations, settles a timed out confirmation and recovers a lost acknowledgment",
-    function()
+  it("drops a stale Visual target before reservation or submission", function()
+    for _, before_confirm in ipairs({ true, false }) do
       local f = fixture()
-      f:manual()
+      local current = true
+      f:manual(function()
+        return current
+      end)
       f:tick()
       f:tick()
       f:accept()
+      current = not before_confirm
       f:challenge()
-      local old = f:last().reservedCommandId
-      assert_truthy(old)
-      f:manual()
-      assert_equal("withdraw", f.writes[#f.writes - 1].command.phase)
-      assert_equal("claim", f:last().phase)
-      f:challenge()
-      assert_truthy(f:last().reservedCommandId ~= old)
-      f:tick()
-      f:tick()
-      f:accept()
-      f:challenge()
-      assert_equal(nil, f:last().reservedCommandId)
+      local reserved = f:last().reservedCommandId
+      assert_equal(current, reserved ~= nil)
+      current = false
+      f:grant()
+      assert_equal(before_confirm and "confirm" or "withdraw", f:last().phase)
+      assert_equal(reserved, f:last().reservedCommandId)
+      assert_equal(false, f.view.manualPending)
     end
-  )
+  end)
+
+  it("sends the latest manual request on the original grant after withdrawing its predecessor", function()
+    local f = fixture()
+    f:manual()
+    f:tick()
+    f:tick()
+    f:accept()
+    f:challenge()
+    local old = f:last().reservedCommandId
+    assert_truthy(old)
+    f:manual()
+    f:grant()
+    assert_equal("requestCheck", f:last().type)
+    assert_truthy(f.writes[#f.writes].id ~= old)
+    assert_equal("withdraw", f.writes[#f.writes - 1].command.phase)
+    assert_equal(old, f.writes[#f.writes - 1].command.reservedCommandId)
+  end)
+
+  it("settles a timed out confirmation and recovers a lost acknowledgment", function()
+    local f = fixture()
+    f:manual()
+    f:tick()
+    f:tick()
+    f:accept()
+    f:challenge()
+    local old = f:last().reservedCommandId
+    assert_truthy(old)
+    f:tick()
+    f:tick()
+    f:accept()
+    f:challenge()
+    assert_equal(nil, f:last().reservedCommandId)
+  end)
 
   it("sends a stale receipt if focus disappears before a dispatched mutation starts", function()
     local f = fixture()

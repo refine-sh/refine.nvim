@@ -53,6 +53,17 @@ function Focus:retire_manual()
   end
 end
 
+function Focus:current_manual()
+  local run = self.run
+  local pending = run.pending_check
+  if pending and not pending.command_id and pending.is_current and not pending.is_current() then
+    self:retire_manual()
+    run:_publish_state({ type = "pending" })
+    return nil
+  end
+  return pending
+end
+
 function Focus:clear_grant()
   local run = self.run
   if self.grant then
@@ -242,7 +253,7 @@ function Focus:event(event)
       return
     end
     self.challenges[event.challengeId] = true
-    local pending = run.pending_check
+    local pending = self:current_manual()
     if pending and not pending.command_id and not self.grant then
       pending.reserved = run.id_generator()
     end

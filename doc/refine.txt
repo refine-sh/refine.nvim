@@ -48,6 +48,10 @@ the plugin needs one local terminal UI with verifiable pane focus. See
 check in the background. Update Refine and all your editor plugins to
 limit checks across apps.
 
+With editor-focus.v1, a waiting Visual check is dropped if its selection
+is no longer active when the check starts. An explicit :[range]RefineCheck
+keeps its line range when you move the cursor.
+
 ==============================================================================
 3. Setup                                                      *refine-setup*
 

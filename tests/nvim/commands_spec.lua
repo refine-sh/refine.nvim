@@ -12,12 +12,14 @@ harness.test("registers commands and defaultless Plug targets", function()
   vim.cmd.enew({ bang = true })
   vim.api.nvim_buf_set_lines(0, 0, -1, true, { "one", "two", "three" })
   local checks = {}
+  local target_current
   local actions = {}
   local reconciliations = 0
   local view_refreshes = 0
   local highlight_refreshes = 0
   local controller = {
-    check = function(_, value)
+    check = function(_, value, is_current)
+      target_current = is_current
       checks[#checks + 1] = value == nil and "full" or value
       return true
     end,
@@ -59,6 +61,16 @@ harness.test("registers commands and defaultless Plug targets", function()
   harness.equal({
     selection = { sourceId = "document", range = { location = 4, length = 4 } },
   }, checks[2])
+  harness.equal(nil, target_current)
+  vim.cmd("normal! ggvj")
+  vim.fn.maparg("<Plug>(RefineCheck)", "x", false, true).callback()
+  harness.equal(true, target_current())
+  vim.cmd("normal! j")
+  harness.equal(false, target_current())
+  vim.cmd("normal! k")
+  harness.equal(true, target_current())
+  vim.cmd([[execute "normal! \<Esc>"]])
+  harness.equal(false, target_current())
 
   vim.cmd.RefineDismiss()
   vim.cmd.RefineExplain()

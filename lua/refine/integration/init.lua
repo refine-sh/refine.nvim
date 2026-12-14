@@ -797,7 +797,6 @@ function Run:_accept_check(observation)
   if not self.latest_snapshot or observation.revision ~= self.latest_snapshot.revision then
     return
   end
-  local replace_reservation = self.focus and self.pending_check and self.pending_check.reserved
   if self.focus then
     self.focus:retire_manual()
   end
@@ -813,10 +812,9 @@ function Run:_accept_check(observation)
   self.pending_check = {
     revision = observation.revision,
     intent = observation.intent and vim.deepcopy(observation.intent) or nil,
+    is_current = observation.is_current,
   }
-  if replace_reservation then
-    self.focus:claim()
-  elseif self.session then
+  if self.session then
     self:_send_pending_check()
   end
 end
@@ -1209,7 +1207,7 @@ function Run:_send_pending_check()
   if not self:_flush_attention() then
     return
   end
-  if self.focus and (not self.focus:verify() or self.pending_check ~= pending) then
+  if self.focus and (not self.focus:verify() or self.focus:current_manual() ~= pending) then
     return
   end
   local command_id = pending.reserved or self.id_generator()
