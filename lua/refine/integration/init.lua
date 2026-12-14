@@ -934,6 +934,11 @@ function Run:_connect()
     self.connecting = false
     return
   end
+  local function retry(err)
+    self:_emit_state({ state = "disconnected", error = err })
+    self:_publish_unavailable("disconnected")
+    self:_schedule_reconnect()
+  end
   local callback_used = false
   local function connected(err, session)
     if callback_used then
@@ -956,16 +961,11 @@ function Run:_connect()
         self:_clear_coordinator_state()
         self.server_epoch = nil
         self.run_id = self.id_generator()
-        self:_emit_state({ state = "disconnected", error = err })
-        self:_publish_unavailable("disconnected")
-        self:_schedule_reconnect()
       elseif errors.is_fatal(err) then
         self:_fatal(err)
-      else
-        self:_emit_state({ state = "disconnected", error = err })
-        self:_publish_unavailable("disconnected")
-        self:_schedule_reconnect()
+        return
       end
+      retry(err)
       return
     end
     if
@@ -980,6 +980,12 @@ function Run:_connect()
       self:_fatal(engine_error("WritingCheckEnginePort.connect returned an invalid session"))
       return
     end
+    local negotiated = vim.tbl_contains(session.capabilities or {}, wire.EDITOR_FOCUS_CAPABILITY)
+    if self.focus and not negotiated then
+      pcall(session.close, session)
+      retry()
+      return
+    end
     local first_connection = self.server_epoch == nil
     local resumed_run = self.server_epoch == session.server_epoch and session.run_resumed == true
     if not first_connection and not resumed_run then
@@ -987,12 +993,6 @@ function Run:_connect()
     end
     self.server_epoch = session.server_epoch
     self.session = session
-    local negotiated = vim.tbl_contains(session.capabilities or {}, wire.EDITOR_FOCUS_CAPABILITY)
-    if self.focus and not negotiated then
-      self.focus:pause("focus_unverified")
-      self.focus:idle()
-      return
-    end
     local paused = self.focus and self.focus.paused
     self.focus = negotiated and Focus.new(self) or nil
     self.document_opened = false
