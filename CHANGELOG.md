@@ -4,7 +4,7 @@ All notable changes to Refine for Neovim will be documented here.
 
 The project follows [Semantic Versioning](https://semver.org/).
 
-## Unreleased
+## [1.2.0] - 2026-12-24
 
 - Negotiate `editor-focus.v1` to limit checks to the focused editor.
   Show `Refine paused` if Neovim cannot verify the terminal pane.
